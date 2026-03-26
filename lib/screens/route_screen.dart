@@ -1,0 +1,1021 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_mobile_ads/google_mobile_ads.dart';
+import 'package:intl/intl.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:provider/provider.dart';
+import '../models/saved_route.dart';
+import '../providers/saved_routes_provider.dart';
+import '../providers/station_provider.dart';
+import '../providers/settings_provider.dart';
+import '../services/ad_helper.dart';
+import '../services/maps_service.dart';
+import '../widgets/banner_ad_widget.dart';
+import '../widgets/station_list_tile.dart';
+import '../models/gas_station.dart';
+import '../screens/station_detail_screen.dart';
+
+final _won = NumberFormat('#,###', 'ko_KR');
+
+const int _detourLimitKm = 5;
+
+class RouteScreen extends StatefulWidget {
+  const RouteScreen({super.key});
+
+  @override
+  State<RouteScreen> createState() => _RouteScreenState();
+}
+
+class _RouteScreenState extends State<RouteScreen> {
+  final _originCtrl = TextEditingController();
+  final _destCtrl = TextEditingController();
+  final _maps = MapsService();
+
+  // 자동완성 관련 — 출발지/도착지 공용
+  final _originLayerLink = LayerLink();
+  final _destLayerLink = LayerLink();
+  final _originAnchorKey = GlobalKey();
+  final _destAnchorKey = GlobalKey();
+  OverlayEntry? _overlayEntry;
+  Timer? _debounce;
+  bool _suppressQuery = false;
+
+  /// 현재 자동완성이 어느 필드를 위한 것인지 ('origin' or 'dest')
+  String _activeField = 'dest';
+
+  /// 선택된 출발지/도착지 좌표 (null이면 텍스트 geocode 필요)
+  LatLng? _originLatLng;
+  LatLng? _destLatLng;
+
+  /// 출발지를 현재 위치로 사용 중인지
+  bool _useCurrentLocation = true;
+
+  /// 현재 검색 중인 저장된 경로 ID (검색 완료 후 캐시 업데이트용)
+  String? _activeRouteId;
+
+  InterstitialAd? _interstitialAd;
+
+  @override
+  void initState() {
+    super.initState();
+    _originCtrl.text = '현재 위치';
+    _loadInterstitial();
+  }
+
+  @override
+  void dispose() {
+    _hideSuggestions();
+    _debounce?.cancel();
+    _interstitialAd?.dispose();
+    _originCtrl.dispose();
+    _destCtrl.dispose();
+    super.dispose();
+  }
+
+  // ─── 자동완성 ──────────────────────────────────────────
+
+  void _onOriginQueryChanged(String value) {
+    if (_suppressQuery) return;
+    // 사용자가 직접 수정한 경우에만 현재 위치 해제
+    if (value != '현재 위치') {
+      _useCurrentLocation = false;
+      _originLatLng = null;
+    }
+    _activeField = 'origin';
+    _onQueryChanged(value);
+  }
+
+  void _onDestQueryChanged(String value) {
+    if (_suppressQuery) return;
+    _destLatLng = null;
+    _activeField = 'dest';
+    _onQueryChanged(value);
+  }
+
+  void _onQueryChanged(String value) {
+    _debounce?.cancel();
+    final query = value.trim();
+    if (query.length < 2) {
+      _hideSuggestions();
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 400), () async {
+      final results = await _maps.searchPlaces(query);
+      if (!mounted) return;
+      if (results.isNotEmpty) {
+        _showSuggestions(results);
+      } else {
+        _hideSuggestions();
+      }
+    });
+  }
+
+  void _showSuggestions(List<PlaceSuggestion> suggestions) {
+    _overlayEntry?.remove();
+
+    final isOrigin = _activeField == 'origin';
+    final anchorKey = isOrigin ? _originAnchorKey : _destAnchorKey;
+    final layerLink = isOrigin ? _originLayerLink : _destLayerLink;
+
+    final box = anchorKey.currentContext?.findRenderObject() as RenderBox?;
+    final panelHeight = box?.size.height ?? 48.0;
+    final panelWidth = box?.size.width ?? 300.0;
+
+    _overlayEntry = OverlayEntry(
+      builder: (_) => CompositedTransformFollower(
+        link: layerLink,
+        showWhenUnlinked: false,
+        offset: Offset(0, panelHeight),
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: Material(
+            elevation: 8,
+            child: SizedBox(
+              width: panelWidth,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  itemCount: suggestions.length,
+                  itemBuilder: (_, i) {
+                    final place = suggestions[i];
+                    return ListTile(
+                      leading: const Icon(Icons.place, size: 20),
+                      title: Text(place.name,
+                          style: const TextStyle(fontSize: 14)),
+                      subtitle: place.address.isNotEmpty
+                          ? Text(place.address,
+                              style: const TextStyle(fontSize: 12))
+                          : null,
+                      dense: true,
+                      onTap: () => _selectSuggestion(place),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Overlay.of(context).insert(_overlayEntry!);
+  }
+
+  void _hideSuggestions() {
+    _overlayEntry?.remove();
+    _overlayEntry = null;
+  }
+
+  void _selectSuggestion(PlaceSuggestion suggestion) {
+    final latLng = LatLng(suggestion.lat, suggestion.lng);
+    final isOrigin = _activeField == 'origin';
+
+    _suppressQuery = true;
+    if (isOrigin) {
+      _originCtrl.text = suggestion.name;
+    } else {
+      _destCtrl.text = suggestion.name;
+    }
+    _suppressQuery = false;
+
+    // 텍스트 설정 후 상태 확정 (onChanged 비동기 호출 방어)
+    if (isOrigin) {
+      _originLatLng = latLng;
+      _useCurrentLocation = false;
+    } else {
+      _destLatLng = latLng;
+    }
+
+    _hideSuggestions();
+    FocusScope.of(context).unfocus();
+
+    // 도착지 선택 시 출발지도 있으면 즉시 검색
+    if (!isOrigin && _destCtrl.text.trim().isNotEmpty &&
+        (_useCurrentLocation || _originLatLng != null || _originCtrl.text.trim().isNotEmpty)) {
+      final stationProv = context.read<StationProvider>();
+      final settingsProv = context.read<SettingsProvider>();
+      _doSearch(context, stationProv, settingsProv);
+    }
+  }
+
+  void _resetOriginToCurrentLocation() {
+    _suppressQuery = true;
+    _originCtrl.text = '현재 위치';
+    _suppressQuery = false;
+    _useCurrentLocation = true;
+    _originLatLng = null;
+    _hideSuggestions();
+    setState(() {});
+  }
+
+  // ─── 광고 ──────────────────────────────────────────────
+
+  Future<void> _loadInterstitial() {
+    final completer = Completer<void>();
+    InterstitialAd.load(
+      adUnitId: AdHelper.interstitialAdUnitId,
+      request: const AdRequest(),
+      adLoadCallback: InterstitialAdLoadCallback(
+        onAdLoaded: (ad) {
+          if (mounted) setState(() => _interstitialAd = ad);
+          completer.complete();
+        },
+        onAdFailedToLoad: (error) {
+          debugPrint('[Ad] Interstitial 로드 실패: $error');
+          completer.complete();
+        },
+      ),
+    );
+    return completer.future;
+  }
+
+  Future<void> _showInterstitial() async {
+    if (_interstitialAd == null) return;
+    final ad = _interstitialAd!;
+    _interstitialAd = null;
+    ad.fullScreenContentCallback = FullScreenContentCallback(
+      onAdDismissedFullScreenContent: (ad) {
+        ad.dispose();
+        _loadInterstitial();
+      },
+      onAdFailedToShowFullScreenContent: (ad, error) {
+        ad.dispose();
+        _loadInterstitial();
+      },
+    );
+    await ad.show();
+  }
+
+  // ─── 브랜드 / 주유량 다이얼로그 ──────────────────────────
+
+  Future<void> _editBrandFilter() async {
+    final settingsProv = context.read<SettingsProvider>();
+    final current = Set<String>.from(settingsProv.settings.selectedBrands);
+
+    final result = await showDialog<Set<String>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) {
+          final allCodes = brandNames.keys.toList();
+          final allSelected = current.isEmpty;
+          return AlertDialog(
+            title: const Text('브랜드 필터'),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CheckboxListTile(
+                    title: const Text('전체'),
+                    value: allSelected,
+                    onChanged: (_) {
+                      setDlgState(() => current.clear());
+                    },
+                    dense: true,
+                  ),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: allCodes.length,
+                      itemBuilder: (_, i) {
+                        final code = allCodes[i];
+                        final name = brandNames[code]!;
+                        final selected = current.contains(code);
+                        return CheckboxListTile(
+                          title: Text(name, style: const TextStyle(fontSize: 14)),
+                          value: selected,
+                          onChanged: (v) {
+                            setDlgState(() {
+                              if (v == true) {
+                                current.add(code);
+                              } else {
+                                current.remove(code);
+                              }
+                            });
+                          },
+                          dense: true,
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('취소'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, Set<String>.from(current)),
+                child: const Text('적용'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (result == null || !mounted) return;
+    await settingsProv.updateSelectedBrands(result);
+  }
+
+  Future<void> _editPlannedAmount() async {
+    final settingsProv = context.read<SettingsProvider>();
+    final s = settingsProv.settings;
+
+    bool byLiters = s.fillByLiters;
+    final ctrl = TextEditingController(
+      text: byLiters
+          ? s.plannedLiters.toStringAsFixed(1)
+          : s.plannedAmountWon.toStringAsFixed(0),
+    );
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlgState) => AlertDialog(
+          title: const Text('주유량 설정'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: true, label: Text('리터(L)')),
+                  ButtonSegment(value: false, label: Text('금액(원)')),
+                ],
+                selected: {byLiters},
+                onSelectionChanged: (v) {
+                  setDlgState(() {
+                    byLiters = v.first;
+                    ctrl.text = byLiters
+                        ? s.plannedLiters.toStringAsFixed(1)
+                        : s.plannedAmountWon.toStringAsFixed(0);
+                  });
+                },
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                keyboardType: byLiters
+                    ? const TextInputType.numberWithOptions(decimal: true)
+                    : TextInputType.number,
+                inputFormatters: byLiters
+                    ? []
+                    : [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  suffixText: byLiters ? 'L' : '원',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('취소'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('저장'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final v = double.tryParse(ctrl.text);
+    if (v == null || v <= 0) return;
+
+    await settingsProv.updatePlannedAmount(
+      fillByLiters: byLiters,
+      liters: byLiters ? v : null,
+      amountWon: byLiters ? null : v,
+    );
+  }
+
+  // ─── 저장된 경로 ───────────────────────────────────────
+
+  void _applySavedRoute(SavedRoute route) {
+    // 텍스트 설정 전에 상태를 먼저 확정
+    final destLatLng = LatLng(route.destLat, route.destLng);
+    final LatLng? originLatLng;
+    final bool useCurrentLocation;
+    if (route.isOriginCurrentLocation) {
+      useCurrentLocation = true;
+      originLatLng = null;
+    } else {
+      useCurrentLocation = false;
+      originLatLng = LatLng(route.originLat, route.originLng);
+    }
+
+    _suppressQuery = true;
+    _originCtrl.text = route.originName;
+    _destCtrl.text = route.destName;
+    _suppressQuery = false;
+
+    // onChanged가 비동기로 호출되더라도 덮어쓰지 않도록 텍스트 설정 후 상태 확정
+    _useCurrentLocation = useCurrentLocation;
+    _originLatLng = originLatLng;
+    _destLatLng = destLatLng;
+    _activeRouteId = route.id;
+
+    setState(() {});
+
+    // 당일 캐시가 있으면 바로 표시
+    if (route.isCacheToday) {
+      final stationProv = context.read<StationProvider>();
+      stationProv.setRouteResultsFromCache(
+        route.cachedResults!,
+        destLatLng,
+      );
+      return;
+    }
+
+    // 캐시 없거나 다른 날짜 → 새로 검색 (광고 포함)
+    final stationProv = context.read<StationProvider>();
+    final settingsProv = context.read<SettingsProvider>();
+    _doSearch(context, stationProv, settingsProv);
+  }
+
+  Future<void> _saveCurrentRoute() async {
+    if (_destCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('도착지를 입력하세요')),
+      );
+      return;
+    }
+
+    // 도착지 좌표가 없으면 geocode
+    if (_destLatLng == null) {
+      final latLng = await _maps.geocode(_destCtrl.text.trim());
+      if (latLng == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('도착지 주소를 찾을 수 없습니다')),
+          );
+        }
+        return;
+      }
+      _destLatLng = latLng;
+    }
+
+    // 출발지 좌표 결정
+    double originLat = 0;
+    double originLng = 0;
+    String originName = '현재 위치';
+
+    if (_useCurrentLocation) {
+      final pos = context.read<StationProvider>().currentPosition;
+      if (pos != null) {
+        originLat = pos.latitude;
+        originLng = pos.longitude;
+      }
+    } else if (_originLatLng != null) {
+      originLat = _originLatLng!.latitude;
+      originLng = _originLatLng!.longitude;
+      originName = _originCtrl.text.trim();
+    } else {
+      // geocode origin
+      final latLng = await _maps.geocode(_originCtrl.text.trim());
+      if (latLng == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('출발지 주소를 찾을 수 없습니다')),
+          );
+        }
+        return;
+      }
+      _originLatLng = latLng;
+      originLat = latLng.latitude;
+      originLng = latLng.longitude;
+      originName = _originCtrl.text.trim();
+    }
+
+    // 현재 검색 결과도 함께 캐시
+    final stationProv = context.read<StationProvider>();
+    final currentResults = stationProv.routeResults;
+    final now = DateTime.now();
+    final today =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+
+    final route = SavedRoute(
+      originName: originName,
+      originLat: originLat,
+      originLng: originLng,
+      destName: _destCtrl.text.trim(),
+      destLat: _destLatLng!.latitude,
+      destLng: _destLatLng!.longitude,
+      cachedResults: currentResults.isNotEmpty ? currentResults : null,
+      cachedDate: currentResults.isNotEmpty ? today : null,
+    );
+
+    final savedRoutesProv = context.read<SavedRoutesProvider>();
+    await savedRoutesProv.addRoute(route);
+    _activeRouteId = route.id;
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('경로가 저장되었습니다'), duration: Duration(seconds: 1)),
+      );
+    }
+  }
+
+  // ─── 검색 ──────────────────────────────────────────────
+
+  Future<void> _doSearch(BuildContext context, StationProvider stationProv,
+      SettingsProvider settingsProv) async {
+    _hideSuggestions();
+    if (_destCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('도착지를 입력하세요')),
+      );
+      return;
+    }
+
+    if (!_useCurrentLocation && _originCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('출발지를 입력하세요')),
+      );
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+
+    // 출발지 좌표 결정
+    LatLng? originLatLng;
+    debugPrint('[RouteScreen] 검색 시작 — 현재위치 사용: $_useCurrentLocation, 출발지 좌표: $_originLatLng, 출발지 텍스트: "${_originCtrl.text}"');
+    if (!_useCurrentLocation) {
+      if (_originLatLng != null) {
+        originLatLng = _originLatLng;
+      } else {
+        // geocode origin
+        final latLng = await _maps.geocode(_originCtrl.text.trim());
+        if (latLng == null) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('출발지 주소를 찾을 수 없습니다')),
+            );
+          }
+          return;
+        }
+        _originLatLng = latLng;
+        originLatLng = latLng;
+      }
+    }
+
+    await stationProv.searchAlongRoute(
+      destinationAddress: _destCtrl.text.trim(),
+      settings: settingsProv.settings,
+      detourLimitKm: _detourLimitKm,
+      originLatLng: originLatLng,
+      destLatLng: _destLatLng,
+      onRouteObtained: () async {
+        await _showInterstitial();
+        if (stationProv.routeInfo != null && stationProv.routeInfo!.distanceKm >= 300) {
+          await _loadInterstitial();
+          await _showInterstitial();
+        }
+      },
+    );
+
+    if (stationProv.routeError != null && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(stationProv.routeError!)),
+      );
+    }
+
+    // 검색 성공 시 저장된 경로 캐시 업데이트
+    if (_activeRouteId != null &&
+        stationProv.routeState == LoadState.success &&
+        stationProv.routeResults.isNotEmpty) {
+      context
+          .read<SavedRoutesProvider>()
+          .updateCache(_activeRouteId!, stationProv.routeResults);
+    }
+  }
+
+  // ─── UI ────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer3<StationProvider, SettingsProvider, SavedRoutesProvider>(
+      builder: (context, stationProv, settingsProv, savedRoutesProv, _) {
+        final state = stationProv.routeState;
+        final results = stationProv.routeResults;
+        final s = settingsProv.settings;
+
+        final plannedDesc = s.fillByLiters
+            ? '${s.plannedLiters.toStringAsFixed(0)}L'
+            : '${_won.format(s.plannedAmountWon)}원';
+
+        return Scaffold(
+          appBar: AppBar(
+            title: const Text('경로 최적 주유소'),
+            actions: [
+              if (state != LoadState.idle)
+                IconButton(
+                  icon: const Icon(Icons.clear),
+                  onPressed: () {
+                    stationProv.clearRoute();
+                    _destCtrl.clear();
+                    _destLatLng = null;
+                  },
+                ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                // 주유량 설정 바
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainerHighest
+                      .withValues(alpha: 0.5),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      const Chip(
+                        avatar: Icon(Icons.alt_route, size: 16),
+                        label: Text('우회 5km', style: TextStyle(fontSize: 12)),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      ActionChip(
+                        avatar: Icon(
+                          Icons.filter_list,
+                          size: 16,
+                          color: s.selectedBrands.isNotEmpty ? Colors.blue : null,
+                        ),
+                        label: Text(
+                          s.selectedBrands.isEmpty
+                              ? '전체'
+                              : s.selectedBrands.length == 1
+                                  ? brandNames[s.selectedBrands.first] ?? s.selectedBrands.first
+                                  : '${s.selectedBrands.length}개',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: s.selectedBrands.isNotEmpty ? Colors.blue : null,
+                          ),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _editBrandFilter,
+                      ),
+                      ActionChip(
+                        avatar: const Icon(Icons.local_gas_station, size: 16),
+                        label: Text(
+                          '${s.preferredFuel.label} · $plannedDesc',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _editPlannedAmount,
+                      ),
+                    ],
+                  ),
+                ),
+
+                // 출발지 / 도착지 검색 패널
+                _buildSearchPanel(state, stationProv, settingsProv),
+
+                Expanded(
+                  child: _buildBody(context, stationProv, settingsProv, savedRoutesProv, state, results),
+                ),
+
+                // 배너 광고
+                const BannerAdWidget(),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSearchPanel(LoadState state, StationProvider stationProv, SettingsProvider settingsProv) {
+    final isLoading = state == LoadState.loading;
+    final cs = Theme.of(context).colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: const BoxDecoration(
+        boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 4)],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // 출발지
+          CompositedTransformTarget(
+            key: _originAnchorKey,
+            link: _originLayerLink,
+            child: Row(
+              children: [
+                Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: cs.primary,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Center(
+                    child: Text('출', style: TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: TextField(
+                      controller: _originCtrl,
+                      onChanged: _onOriginQueryChanged,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: _useCurrentLocation ? cs.primary : null,
+                      ),
+                      decoration: InputDecoration(
+                        hintText: '출발지 입력',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        suffixIcon: !_useCurrentLocation
+                            ? IconButton(
+                                icon: const Icon(Icons.my_location, size: 18),
+                                tooltip: '현재 위치로',
+                                onPressed: _resetOriginToCurrentLocation,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                              )
+                            : const Icon(Icons.my_location, size: 18),
+                      ),
+                      onSubmitted: (_) {},
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          // 도착지 + 검색 버튼
+          CompositedTransformTarget(
+            key: _destAnchorKey,
+            link: _destLayerLink,
+            child: Row(
+              children: [
+                Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade600,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Center(
+                    child: Text('도', style: TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.bold)),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: TextField(
+                      controller: _destCtrl,
+                      onChanged: _onDestQueryChanged,
+                      style: const TextStyle(fontSize: 14),
+                      decoration: InputDecoration(
+                        hintText: '도착지 입력',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                      onSubmitted: (_) {
+                        _hideSuggestions();
+                        _doSearch(context, stationProv, settingsProv);
+                      },
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 40,
+                  child: FilledButton.icon(
+                    onPressed: isLoading
+                        ? null
+                        : () {
+                            _hideSuggestions();
+                            _doSearch(context, stationProv, settingsProv);
+                          },
+                    icon: isLoading
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.search, size: 18),
+                    label: const Text('검색'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(BuildContext context, StationProvider stationProv,
+      SettingsProvider settingsProv, SavedRoutesProvider savedRoutesProv,
+      LoadState state, List results) {
+    if (state == LoadState.idle) {
+      return _buildIdleBody(savedRoutesProv);
+    }
+
+    if (state == LoadState.loading) {
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 16),
+            Text('경로 상 주유소를 탐색 중...'),
+          ],
+        ),
+      );
+    }
+
+    if (state == LoadState.error) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.error_outline, size: 48, color: Colors.red),
+              const SizedBox(height: 8),
+              Text(
+                stationProv.routeError ?? '오류가 발생했습니다.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.red),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (results.isEmpty) {
+      return const Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.search_off, size: 48, color: Colors.grey),
+            SizedBox(height: 8),
+            Text(
+              '우회 ${_detourLimitKm}km 내 주유소가 없습니다.',
+              style: TextStyle(color: Colors.grey),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        // 경로 저장 버튼
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            children: [
+              Text(
+                '${results.length}개 주유소',
+                style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: _saveCurrentRoute,
+                icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                label: const Text('경로 저장', style: TextStyle(fontSize: 13)),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.only(bottom: 24),
+            itemCount: results.length,
+            itemBuilder: (_, i) => StationListTile(
+              result: results[i],
+              rank: i + 1,
+              isRouteMode: true,
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => StationDetailScreen(
+                    result: results[i],
+                    isRouteMode: true,
+                    destination: stationProv.destination,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildIdleBody(SavedRoutesProvider savedRoutesProv) {
+    final savedRoutes = savedRoutesProv.routes;
+
+    if (savedRoutes.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.route, size: 64, color: Colors.grey[400]),
+            const SizedBox(height: 16),
+            Text(
+              '출발지와 도착지를 입력하면\n경로 상 최적 주유소를 찾아드립니다.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey[600], fontSize: 15),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Text(
+            '저장된 경로',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: Colors.grey[700],
+            ),
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            itemCount: savedRoutes.length,
+            itemBuilder: (_, i) {
+              final route = savedRoutes[i];
+              return Dismissible(
+                key: Key(route.id),
+                direction: DismissDirection.endToStart,
+                background: Container(
+                  alignment: Alignment.centerRight,
+                  padding: const EdgeInsets.only(right: 16),
+                  color: Colors.red,
+                  child: const Icon(Icons.delete, color: Colors.white),
+                ),
+                onDismissed: (_) {
+                  savedRoutesProv.removeRoute(route.id);
+                },
+                child: Card(
+                  margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                  child: ListTile(
+                    leading: Icon(Icons.route, color: Theme.of(context).colorScheme.primary),
+                    title: Text(
+                      route.destName,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      route.originName,
+                      style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: const Icon(Icons.chevron_right, size: 20),
+                    dense: true,
+                    onTap: () => _applySavedRoute(route),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
