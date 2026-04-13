@@ -61,6 +61,7 @@ class StationProvider extends ChangeNotifier {
   LatLng? _destination;
   String? _routeError;
   int _detourLimitKm = 10;
+  int _searchGeneration = 0;
 
   LoadState get routeState => _routeState;
   List<OptimizationResult> get routeResults => _routeResults;
@@ -221,7 +222,7 @@ class StationProvider extends ChangeNotifier {
     required int detourLimitKm,
     LatLng? originLatLng,
     LatLng? destLatLng,
-    VoidCallback? onRouteObtained,
+    Future<void> Function()? onRouteObtained,
   }) async {
     if (originLatLng == null && _currentPosition == null) {
       final ok = await refreshLocation();
@@ -233,6 +234,7 @@ class StationProvider extends ChangeNotifier {
       }
     }
 
+    final gen = ++_searchGeneration;
     _routeState = LoadState.loading;
     _routeError = null;
     _detourLimitKm = detourLimitKm;
@@ -251,6 +253,8 @@ class StationProvider extends ChangeNotifier {
       }
       _destination = destLatLng;
 
+      if (gen != _searchGeneration) return;
+
       // 경로 조회 (30초 타임아웃)
       final origin = originLatLng ??
           LatLng(_currentPosition!.latitude, _currentPosition!.longitude);
@@ -268,8 +272,10 @@ class StationProvider extends ChangeNotifier {
       }
       _routeInfo = routeInfo;
 
-      // Step 2 완료 — 광고 등 콜백 즉시 실행 (백그라운드에서 이후 스텝 계속 진행)
-      onRouteObtained?.call();
+      // Step 2 완료 — 광고 등 콜백 실행 후 이어서 진행
+      if (onRouteObtained != null) await onRouteObtained();
+
+      if (gen != _searchGeneration) return;
 
       // 경로 상 주유소 조회
       final routePts = routeInfo.polylinePoints
@@ -348,9 +354,12 @@ class StationProvider extends ChangeNotifier {
 
       debugPrint('[Route] 전체 ${stations.length}개 → 2.5km이내 ${nearbyStations.length}개 → Tmap호출 ${top.length}개');
 
+      if (gen != _searchGeneration) return;
+
       // Tmap 값 못 받으면 할당량 초과로 처리 (개별 15초 타임아웃)
       final viaResults = <({double km, int minutes})>[];
       for (final s in top) {
+        if (gen != _searchGeneration) return;
         final d = await _maps.routeDistanceKmViaStation(
           origin: origin,
           destination: destLatLng,
@@ -465,11 +474,14 @@ class StationProvider extends ChangeNotifier {
         _routeResults = [];
       }
 
+      if (gen != _searchGeneration) return;
       _routeState = LoadState.success;
     } on TimeoutException {
+      if (gen != _searchGeneration) return;
       _routeState = LoadState.error;
       _routeError = '응답 시간이 초과되었습니다.\n잠시 후 다시 검색해 주세요.';
     } catch (e) {
+      if (gen != _searchGeneration) return;
       _routeState = LoadState.error;
       _routeError = '경로 검색 중 오류가 발생했습니다.\nAPI 키를 확인해주세요.';
     }
@@ -488,6 +500,7 @@ class StationProvider extends ChangeNotifier {
   }
 
   void clearRoute() {
+    _searchGeneration++;
     _routeState = LoadState.idle;
     _routeResults = [];
     _routeInfo = null;

@@ -3,6 +3,8 @@ import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:showcaseview/showcaseview.dart';
 import '../models/user_settings.dart';
 import '../providers/favorites_provider.dart';
 import '../providers/settings_provider.dart';
@@ -11,6 +13,7 @@ import '../services/maps_service.dart';
 import '../utils/calculator.dart';
 import '../theme/app_theme.dart';
 import '../widgets/banner_ad_widget.dart';
+import '../widgets/tutorial_skip_bar.dart';
 
 final _won = NumberFormat('#,###', 'ko_KR');
 final _dec = NumberFormat('#,###.0#', 'ko_KR');
@@ -32,10 +35,18 @@ class StationDetailScreen extends StatefulWidget {
   State<StationDetailScreen> createState() => _StationDetailScreenState();
 }
 
+const String _detailTutorialKey = 'tutorial_detail_v1';
+const int _detailTotalSteps = 2;
+
 class _StationDetailScreenState extends State<StationDetailScreen> {
   final _opinet = OpinetService();
   final _maps = MapsService();
   bool _loadingDetail = false;
+
+  // ─── 튜토리얼 ────────────────────────────────────────────
+  final _tutorialStep = ValueNotifier<int>(1);
+  final _naviButtonKey = GlobalKey();
+  final _summaryCardKey = GlobalKey();
 
   @override
   void initState() {
@@ -44,6 +55,35 @@ class _StationDetailScreenState extends State<StationDetailScreen> {
     if (!station.detailLoaded) {
       _loadDetail(station);
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await Future.delayed(const Duration(milliseconds: 400));
+      if (mounted) await _checkAndStartTutorial();
+    });
+  }
+
+  @override
+  void dispose() {
+    _tutorialStep.dispose();
+    super.dispose();
+  }
+
+  Future<void> _checkAndStartTutorial() async {
+    final prefs = await SharedPreferences.getInstance();
+    final shown = prefs.getBool(_detailTutorialKey) ?? false;
+    if (!shown && mounted) _startTutorial();
+  }
+
+  void _startTutorial() {
+    _tutorialStep.value = 1;
+    ShowcaseView.get().startShowCase([
+      _summaryCardKey,
+      _naviButtonKey,
+    ]);
+  }
+
+  Future<void> _onTutorialFinish() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_detailTutorialKey, true);
   }
 
   Future<void> _loadDetail(dynamic station) async {
@@ -70,67 +110,104 @@ class _StationDetailScreenState extends State<StationDetailScreen> {
   Widget build(BuildContext context) {
     final s = widget.result.station;
     final savings = widget.result.savingsWon;
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(s.name),
-            if (_loadingDetail)
-              const Text('정보 로딩 중...', style: TextStyle(fontSize: 12, fontWeight: FontWeight.normal))
-            else if (s.address.isNotEmpty)
-              Text(
-                s.address,
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.normal),
-                overflow: TextOverflow.ellipsis,
-              ),
+    return ShowCaseWidget(
+      onFinish: _onTutorialFinish,
+      onStart: (index, key) {
+        _tutorialStep.value = (index ?? 0) + 1;
+      },
+      globalFloatingActionWidget: (context) => FloatingActionWidget(
+        left: 16,
+        right: 16,
+        bottom: bottomInset + 72,
+        child: TutorialSkipBar(
+          prefKey: _detailTutorialKey,
+          totalSteps: _detailTotalSteps,
+          currentStepNotifier: _tutorialStep,
+        ),
+      ),
+      blurValue: 2,
+      builder: (ctx) => Scaffold(
+        appBar: AppBar(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(s.name),
+              if (_loadingDetail)
+                const Text('정보 로딩 중...', style: TextStyle(fontSize: 12, fontWeight: FontWeight.normal))
+              else if (s.address.isNotEmpty)
+                Text(
+                  s.address,
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.normal),
+                  overflow: TextOverflow.ellipsis,
+                ),
+            ],
+          ),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.help_outline),
+              tooltip: '도움말',
+              onPressed: _startTutorial,
+            ),
+            Consumer<FavoritesProvider>(
+              builder: (ctx, favProv, _) {
+                final isFav = favProv.isFavorite(s.id);
+                return IconButton(
+                  icon: Icon(
+                    isFav ? Icons.star : Icons.star_border,
+                    color: isFav ? Colors.amber : null,
+                  ),
+                  tooltip: isFav ? '즐겨찾기 해제' : '즐겨찾기 추가',
+                  onPressed: () async {
+                    final ok = await favProv.toggleFavorite(s);
+                    if (!ok && ctx.mounted) {
+                      ScaffoldMessenger.of(ctx).showSnackBar(
+                        const SnackBar(
+                          content: Text('즐겨찾기는 최대 10개까지 저장 가능합니다.'),
+                          duration: Duration(seconds: 2),
+                        ),
+                      );
+                    }
+                  },
+                );
+              },
+            ),
           ],
         ),
-        actions: [
-          Consumer<FavoritesProvider>(
-            builder: (ctx, favProv, _) {
-              final isFav = favProv.isFavorite(s.id);
-              return IconButton(
-                icon: Icon(
-                  isFav ? Icons.star : Icons.star_border,
-                  color: isFav ? Colors.amber : null,
-                ),
-                tooltip: isFav ? '즐겨찾기 해제' : '즐겨찾기 추가',
-                onPressed: () async {
-                  final ok = await favProv.toggleFavorite(s);
-                  if (!ok && ctx.mounted) {
-                    ScaffoldMessenger.of(ctx).showSnackBar(
-                      const SnackBar(
-                        content: Text('즐겨찾기는 최대 10개까지 저장 가능합니다.'),
-                        duration: Duration(seconds: 2),
+        body: SafeArea(
+          top: false,
+          minimum: EdgeInsets.only(bottom: bottomInset),
+          child: Column(
+            children: [
+              Expanded(
+                child: SafeArea(
+                  bottom: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      tutorialCard(
+                        key: _summaryCardKey,
+                        title: '비용 요약',
+                        description: '총 비용 = 주유비 + 이동 연료비\n\n실질 단가: 카드 할인 적용 후 단가\n거리: 주유소까지 이동 거리\n\n🏆 표시가 있으면 가장 유리한 주유소!',
+                        child: _SummaryCard(result: widget.result, isRouteMode: widget.isRouteMode),
                       ),
-                    );
-                  }
-                },
-              );
-            },
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: SafeArea(
-              bottom: false,
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _SummaryCard(result: widget.result, isRouteMode: widget.isRouteMode),
-                    const SizedBox(height: 16),
-                    _ActionButtons(
-                      station: s,
-                      address: s.address,
-                      isRouteMode: widget.isRouteMode,
-                      destination: widget.destination,
-                    ),
+                      const SizedBox(height: 16),
+                      tutorialCard(
+                        key: _naviButtonKey,
+                        title: '길 안내 시작',
+                        description: widget.isRouteMode && widget.destination != null
+                            ? '설정에서 선택한 네비 앱으로 바로 실행!\n\nT맵·네이버지도: 주유소를 경유지로\n자동 설정해 목적지까지 안내\n카카오맵: 주유소까지만 안내\n(경유지 미지원)\n\n설정 > 선호 네비 앱에서 변경 가능'
+                            : '설정에서 선택한 네비 앱으로 바로 실행!\n\n카카오맵 버튼: 지도에서 위치 확인\n길 안내 버튼: 내비게이션 즉시 시작\n\n설정 > 선호 네비 앱에서 변경 가능',
+                        child: _ActionButtons(
+                          station: s,
+                          address: s.address,
+                          isRouteMode: widget.isRouteMode,
+                          destination: widget.destination,
+                        ),
+                      ),
                     const SizedBox(height: 16),
                     _SectionTitle('비용 분석'),
                     _CostBreakdownCard(result: widget.result, isRouteMode: widget.isRouteMode),
@@ -155,7 +232,9 @@ class _StationDetailScreenState extends State<StationDetailScreen> {
           const BannerAdWidget(),
         ],
       ),
-    );
+    ),
+  ),
+);
   }
 }
 

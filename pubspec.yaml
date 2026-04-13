@@ -1,7 +1,7 @@
 name: gasfit
 description: "개인 최적화 주유소 찾기 앱"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: ^3.10.4
@@ -21,6 +21,8 @@ dependencies:
   uuid: ^4.5.1
   url_launcher: ^6.3.1
   google_mobile_ads: ^5.1.0
+  showcaseview: ^5.0.0
+  google_fonts: ^6.2.1
 
 dev_dependencies:
   flutter_test:

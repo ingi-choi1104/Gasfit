@@ -4,4 +4,7 @@ class AdHelper {
 
   static const String interstitialAdUnitId =
       'ca-app-pub-6235846592723695/2558842278';
+
+  static const String nativeAdUnitId =
+      'ca-app-pub-6235846592723695/4378453658';
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
 import 'package:provider/provider.dart';
 import 'providers/favorites_provider.dart';
+import 'providers/saved_addresses_provider.dart';
 import 'providers/saved_routes_provider.dart';
 import 'providers/settings_provider.dart';
 import 'providers/station_provider.dart';
@@ -25,6 +26,7 @@ class GasFitApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => StationProvider()),
         ChangeNotifierProvider(create: (_) => FavoritesProvider()..load()),
         ChangeNotifierProvider(create: (_) => SavedRoutesProvider()..load()),
+        ChangeNotifierProvider(create: (_) => SavedAddressesProvider()..load()),
       ],
       child: MaterialApp(
         title: '주유핏',
