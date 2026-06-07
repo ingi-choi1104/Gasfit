@@ -13,6 +13,7 @@ class _NativeAdListItemState extends State<NativeAdListItem>
     with AutomaticKeepAliveClientMixin {
   NativeAd? _ad;
   bool _loaded = false;
+  bool _failed = false;   // 로드 실패 여부를 별도 추적
 
   @override
   bool get wantKeepAlive => true;
@@ -27,8 +28,9 @@ class _NativeAdListItemState extends State<NativeAdListItem>
           if (mounted) setState(() => _loaded = true);
         },
         onAdFailedToLoad: (ad, error) {
+          debugPrint('[NativeAd] 로드 실패: $error');
           ad.dispose();
-          if (mounted) setState(() => _ad = null);
+          if (mounted) setState(() { _ad = null; _failed = true; });
         },
       ),
       request: const AdRequest(),
@@ -68,23 +70,20 @@ class _NativeAdListItemState extends State<NativeAdListItem>
   Widget build(BuildContext context) {
     super.build(context);
 
-    // 광고 로드 실패 시 숨김
-    if (_ad == null && _loaded == false) {
-      // 아직 로딩 중 — 주유소 카드와 같은 높이의 로딩 플레이스홀더
-      return _AdPlaceholder();
-    }
-    if (_ad == null) return const SizedBox.shrink();
+    // 로드 실패 → 슬롯 자체를 숨김 (플레이스홀더 잔류 방지)
+    if (_failed) return const SizedBox.shrink();
 
+    // 아직 로딩 중 → 동일 높이 플레이스홀더
     if (!_loaded) return _AdPlaceholder();
 
+    // ClipRRect + AdWidget(PlatformView) 조합은 렌더링 왜곡(블러)을 일으킴.
+    // Card의 clipBehavior로 대체해 플랫폼 뷰 위에 별도 clip 레이어를 얹지 않음.
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      clipBehavior: Clip.antiAlias,
       elevation: 1,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: SizedBox(height: 90, child: AdWidget(ad: _ad!)),
-      ),
+      child: SizedBox(height: 90, child: AdWidget(ad: _ad!)),
     );
   }
 }
