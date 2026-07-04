@@ -127,7 +127,7 @@ class _StationDetailScreenState extends State<StationDetailScreen> {
           currentStepNotifier: _tutorialStep,
         ),
       ),
-      blurValue: 2,
+      blurValue: 0,
       builder: (ctx) => Scaffold(
         appBar: AppBar(
           title: Column(

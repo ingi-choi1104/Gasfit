@@ -89,7 +89,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return ShowCaseWidget(
       onFinish: _onTutorialFinish,
-      blurValue: 2,
+      blurValue: 0,
       onStart: (index, key) {
         _tutorialStep.value = (index ?? 0) + 1;
       },

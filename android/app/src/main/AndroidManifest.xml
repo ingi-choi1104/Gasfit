@@ -38,6 +38,11 @@
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="ca-app-pub-6235846592723695~7898798864"/>
+        <!-- 네이티브 광고 검증기(Native Ad Validator) 오버레이 비활성화.
+             이 오버레이는 테스트 광고에서만 나타나지만, 안전을 위해 완전히 끔. -->
+        <meta-data
+            android:name="com.google.android.gms.ads.flag.NATIVE_AD_DEBUGGER_ENABLED"
+            android:value="false"/>
     </application>
     <queries>
         <intent>

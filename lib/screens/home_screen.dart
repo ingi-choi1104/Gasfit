@@ -245,7 +245,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return ShowCaseWidget(
       onFinish: _onTutorialFinish,
-      blurValue: 2,
+      blurValue: 0,
       onStart: (index, key) {
         // Phase 1: 1~5단계, Phase 2: 항상 마지막(6번째) 단계로 표시
         _tutorialStep.value = _tutorialPhase1Active

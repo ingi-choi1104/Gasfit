@@ -709,7 +709,7 @@ class _RouteScreenState extends State<RouteScreen> {
 
     return ShowCaseWidget(
       onFinish: _onTutorialFinish,
-      blurValue: 2,
+      blurValue: 0,
       onStart: (index, key) {
         _tutorialStep.value = (index ?? 0) + 1;
       },
@@ -1039,6 +1039,20 @@ class _RouteScreenState extends State<RouteScreen> {
     );
   }
 
+  /// 세로 공간이 부족해도(검색 직후 키보드가 내려가는 프레임, 작은 화면,
+  /// 가로 모드 등) 오버플로우가 발생하지 않도록 중앙 정렬 콘텐츠를 감싼다.
+  /// 공간이 충분하면 평소처럼 정중앙에 배치되고, 부족하면 넘치는 대신
+  /// 스크롤 영역으로 처리되어 노란/검정 오버플로우 줄무늬가 뜨지 않는다.
+  Widget _fitCentered(BoxConstraints constraints, Widget child) {
+    return SingleChildScrollView(
+      physics: const NeverScrollableScrollPhysics(),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: constraints.maxHeight),
+        child: Center(child: child),
+      ),
+    );
+  }
+
   Widget _buildBody(BuildContext context, StationProvider stationProv,
       SettingsProvider settingsProv, SavedRoutesProvider savedRoutesProv,
       LoadState state, List results) {
@@ -1050,8 +1064,9 @@ class _RouteScreenState extends State<RouteScreen> {
       return LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxHeight < 120;
-          return Center(
-            child: Column(
+          return _fitCentered(
+            constraints,
+            Column(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -1070,8 +1085,9 @@ class _RouteScreenState extends State<RouteScreen> {
       return LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxHeight < 120;
-          return Center(
-            child: Padding(
+          return _fitCentered(
+            constraints,
+            Padding(
               padding: EdgeInsets.all(compact ? 12.0 : 24.0),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1099,8 +1115,9 @@ class _RouteScreenState extends State<RouteScreen> {
       return LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxHeight < 120;
-          return Center(
-            child: Column(
+          return _fitCentered(
+            constraints,
+            Column(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
@@ -1181,8 +1198,9 @@ class _RouteScreenState extends State<RouteScreen> {
       return LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxHeight < 160;
-          return Center(
-            child: Column(
+          return _fitCentered(
+            constraints,
+            Column(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
